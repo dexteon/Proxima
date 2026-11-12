@@ -906,6 +906,88 @@
         return token;
     }
 
+    // Read the newest model turn of a conversation. Returns {status, text, rid, rcid} or null.
+    // status 2 = finished. Shapes follow gemini-webapi 2.1.1 read_chat.
+    async function _readLatestTurn(cid) {
+        var tokens = await _getTokens();
+        var prefixMatch = (window.location && window.location.pathname) ? window.location.pathname.match(/^(\/u\/\d+)/) : null;
+        var params = new URLSearchParams({
+            rpcids: 'hNvQHb',
+            'source-path': '/app/' + cid.replace(/^c_/, ''),
+            bl: tokens.bl,
+            rt: 'c',
+            _reqid: (Math.floor(900000 * Math.random()) + 100000).toString()
+        });
+        var body = new URLSearchParams({
+            at: tokens.at,
+            'f.req': JSON.stringify([[['hNvQHb', JSON.stringify([cid, 10, null, 1, [1], [4], null, 1]), null, 'generic']]])
+        });
+        var res = await fetch((prefixMatch ? prefixMatch[1] : '') + '/_/BardChatUi/data/batchexecute?' + params, {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+                'content-type': 'application/x-www-form-urlencoded;charset=UTF-8',
+                'x-same-domain': '1',
+                'x-goog-ext-73010989-jspb': '[0]',
+                'x-goog-ext-525001261-jspb': JSON.stringify([1, null, null, null, null, null, null, null, [4, 5, 6, 8], null, null, null, null, null, null, null, _sessionUuid])
+            },
+            body: body
+        });
+        if (!res.ok) { console.warn('[Proxima API] history read HTTP ' + res.status); return null; }
+        var text = (await res.text()).replace(/^\)\]}'?\s*\n?/, '');
+        var lines = text.split('\n');
+        for (var i = 0; i < lines.length; i++) {
+            var parsed;
+            try { parsed = JSON.parse(lines[i]); } catch (e) { continue; }
+            if (!Array.isArray(parsed)) continue;
+            for (var j = 0; j < parsed.length; j++) {
+                var part = parsed[j];
+                if (!Array.isArray(part) || part[1] !== 'hNvQHb' || typeof part[2] !== 'string') continue;
+                var partBody;
+                try { partBody = JSON.parse(part[2]); } catch (e) { continue; }
+                var turns = partBody && partBody[0];
+                if (!Array.isArray(turns) || !turns.length) continue;
+                var turn = turns[0];
+                var cand = turn && turn[3] && turn[3][0] && turn[3][0][0];
+                if (!Array.isArray(cand)) return { status: null, text: '', rid: null, rcid: null };
+                return {
+                    status: (cand[8] && cand[8][0] != null) ? cand[8][0] : null,
+                    text: (cand[1] && typeof cand[1][0] === 'string') ? cand[1][0] : '',
+                    rid: (turn[0] && turn[0][1]) || null,
+                    rcid: cand[0] || null
+                };
+            }
+        }
+        return null;
+    }
+
+    async function _recoverFromHistory(cid, rid, deadlineMs) {
+        var start = Date.now();
+        var lastText = null;
+        console.log('[Proxima API] Stream ended without a reply; reading conversation ' + cid + ' until the answer is ready...');
+        while (Date.now() - start < deadlineMs) {
+            try {
+                var t = await _readLatestTurn(cid);
+                // Wait for the turn this request created (rid matches), finished, with text.
+                // Finished = status 2, or (unknown status) the same text on two reads in a row.
+                var sameTurn = t && t.text && (!rid || !t.rid || t.rid === rid);
+                var finished = sameTurn && (t.status === 2 || (t.status !== 1 && t.text === lastText));
+                if (sameTurn) lastText = t.text;
+                if (finished) {
+                    if (!_isGeminiFailureText(t.text)) {
+                        console.log('[Proxima API] Recovered reply from history after ' + Math.round((Date.now() - start) / 1000) + 's');
+                        return t;
+                    }
+                }
+            } catch (e) {
+                console.warn('[Proxima API] History read failed: ' + e.message);
+            }
+            await new Promise(function (r) { setTimeout(r, 5000); });
+        }
+        console.warn('[Proxima API] Gave up waiting for the reply in history after ' + Math.round(deadlineMs / 1000) + 's');
+        return null;
+    }
+
     async function _processStreamResponse(res, isReasoningEngine, _isRetry) {
         var reader = res.body.getReader();
         _activeReader = reader;
@@ -920,7 +1002,9 @@
         var resetIdle = function (customMs) {
             if (idleTimeout) clearTimeout(idleTimeout);
             // Streaming idle timeout: 3.5s after reply starts, or engine initial limit
-            var initialMs = _isRetry ? 60000 : (isReasoningEngine ? 180000 : 45000);
+            // Reasoning models: never cut the stream ourselves before the first answer frame.
+            // Cancelling it can abort the generation on Google's side; let Google close it.
+            var initialMs = _isRetry ? 60000 : (isReasoningEngine ? 600000 : 45000);
             var ms = customMs || (sawAnswer ? 30000 : initialMs);
             idleTimeout = setTimeout(function () {
                 stalled = true;
@@ -978,6 +1062,28 @@
                     text: updateText.substring(0, 30)
                 });
                 if (_updates.length > 50) _updates.shift();
+            }
+
+            // Thinking models (3.1 Pro, 4 Argon) often close the stream after about 60 s with
+            // only the acknowledgement frame. The answer still lands in the conversation, so
+            // read it back with the LIST_CONVERSATION_TURNS RPC (hNvQHb) until it is final.
+            if (!sawAnswer && !window.__proximaGeminiStream.response) {
+                var ackCid = (rawText.match(/c_[0-9a-f]{12,}/) || [])[0];
+                var ackRid = (rawText.match(/r_[0-9a-f]{12,}/) || [])[0];
+                if (ackCid) {
+                    // Tested 2026-11-12: when Argon's stream closes early, the answer was never
+                    // saved (7 min of polling found an empty turn), so keep this wait short.
+                    var recovered = await _recoverFromHistory(ackCid, ackRid, 90000);
+                    if (recovered) {
+                        _conversationId = ackCid;
+                        if (recovered.rid) _responseId = recovered.rid;
+                        if (recovered.rcid) _choiceId = recovered.rcid;
+                        _turnIndex = (_turnIndex || 0) + 1;
+                        window.__proximaGeminiStream.response = recovered.text;
+                        window.__proximaGeminiStream.status = 'done';
+                        return recovered.text;
+                    }
+                }
             }
 
             if (stalled && !sawAnswer && !window.__proximaGeminiStream.response) {

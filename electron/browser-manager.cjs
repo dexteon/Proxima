@@ -51,12 +51,10 @@ class BrowserManager {
 
                     this.popupWebContentsIds.add(contents.id);
 
-                    // Inject stealth script on popup dom-ready.
-                    contents.on('dom-ready', () => {
-                        if (!contents.isDestroyed()) {
-                            contents.executeJavaScript(this.getStealthScript()).catch(() => { });
-                        }
-                    });
+                    // Popups claim to be Firefox, so they get a Firefox-shaped fingerprint
+                    // injected before any page script runs. The Chrome stealth script here made
+                    // Google see "Firefox UA + Chrome traits" and show "browser may not be secure".
+                    this.applyAuthStealth(contents);
 
                     contents.on('destroyed', () => {
                         this.popupWebContentsIds.delete(contents.id);
@@ -65,6 +63,63 @@ class BrowserManager {
             }
         };
         app.on('web-contents-created', this._onWebContentsCreated);
+    }
+
+    // Fingerprint that matches the Firefox user agent used for sign-in windows.
+    getFirefoxAuthScript() {
+        return `
+            (function() {
+                'use strict';
+                const def = (obj, key, val) => {
+                    try { Object.defineProperty(obj, key, { get: () => val, configurable: true }); } catch (e) {}
+                };
+                try {
+                    ['process', 'require', 'module', '__filename', '__dirname'].forEach(g => {
+                        try { delete window[g]; } catch (e) {}
+                        def(window, g, undefined);
+                    });
+                    try { delete window.chrome; } catch (e) {}
+                    def(window, 'chrome', undefined);
+                    def(navigator, 'webdriver', false);
+                    def(navigator, 'userAgentData', undefined);
+                    def(navigator, 'vendor', '');
+                    def(navigator, 'productSub', '20100101');
+                    def(navigator, 'platform', 'Win32');
+                    def(navigator, 'oscpu', 'Windows NT 10.0; Win64; x64');
+                    def(navigator, 'buildID', '20181001000000');
+                    def(navigator, 'languages', ['en-US', 'en']);
+                    def(navigator, 'deviceMemory', undefined);
+                    const names = ['PDF Viewer', 'Chrome PDF Viewer', 'Chromium PDF Viewer', 'Microsoft Edge PDF Viewer', 'WebKit built-in PDF'];
+                    const plugins = names.map(n => ({ name: n, filename: 'internal-pdf-viewer', description: 'Portable Document Format', length: 2 }));
+                    plugins.item = (i) => plugins[i];
+                    plugins.namedItem = (n) => plugins.find(p => p.name === n);
+                    plugins.refresh = () => {};
+                    def(navigator, 'plugins', plugins);
+                } catch (e) {}
+            })();
+        `;
+    }
+
+    // Inject the Firefox fingerprint before page scripts run (CDP), with a dom-ready fallback.
+    applyAuthStealth(contents) {
+        if (!contents || contents.isDestroyed()) return;
+        this._authStealthIds = this._authStealthIds || new Set();
+        if (this._authStealthIds.has(contents.id)) return;
+        this._authStealthIds.add(contents.id);
+        const id = contents.id;
+        contents.on('destroyed', () => this._authStealthIds.delete(id));
+        const source = this.getFirefoxAuthScript();
+        try {
+            if (!contents.debugger.isAttached()) contents.debugger.attach('1.3');
+            contents.debugger.sendCommand('Page.enable')
+                .then(() => contents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source }))
+                .catch((e) => console.warn('[Auth] early script failed:', e.message));
+        } catch (e) {
+            console.warn('[Auth] debugger attach failed, using dom-ready only:', e.message);
+        }
+        contents.on('dom-ready', () => {
+            if (!contents.isDestroyed()) contents.executeJavaScript(source).catch(() => { });
+        });
     }
 
     getStealthScript() {
@@ -568,11 +623,7 @@ class BrowserManager {
 
         this.authPopups.set(provider, authWindow);
 
-        authWindow.webContents.on('dom-ready', () => {
-            if (!authWindow.isDestroyed()) {
-                authWindow.webContents.executeJavaScript(this.getStealthScript()).catch(() => { });
-            }
-        });
+        this.applyAuthStealth(authWindow.webContents);
 
         // Request account selection prompts for Google OAuth flows.
         let targetUrl = url;
