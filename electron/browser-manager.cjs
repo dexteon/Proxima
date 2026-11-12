@@ -47,7 +47,7 @@ class BrowserManager {
                 const partition = contents.session.partition || '';
                 if (partition.startsWith('persist:')) {
                     console.log(`[Popup] Forcing Firefox UA and stealth on popup in partition: ${partition}`);
-                    contents.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:119.0) Gecko/20100101 Firefox/119.0');
+                    contents.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:150.0) Gecko/20100101 Firefox/150.0');
 
                     this.popupWebContentsIds.add(contents.id);
 
@@ -256,7 +256,7 @@ class BrowserManager {
         const ses = session.fromPartition(config.partition, { cache: true });
 
         if (provider === 'claude') {
-            ses.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:119.0) Gecko/20100101 Firefox/119.0');
+            ses.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:150.0) Gecko/20100101 Firefox/150.0');
         } else {
             ses.setUserAgent(this.userAgent);
         }
@@ -302,9 +302,9 @@ class BrowserManager {
                     const keys = Object.keys(headers);
                     const match = keys.find(k => k.toLowerCase() === 'user-agent');
                     if (match) {
-                        headers[match] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:119.0) Gecko/20100101 Firefox/119.0';
+                        headers[match] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:150.0) Gecko/20100101 Firefox/150.0';
                     } else {
-                        headers['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:119.0) Gecko/20100101 Firefox/119.0';
+                        headers['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:150.0) Gecko/20100101 Firefox/150.0';
                     }
                 }
 
@@ -564,7 +564,7 @@ class BrowserManager {
         });
 
         // Force Firefox User-Agent to bypass Google login restrictions.
-        authWindow.webContents.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:119.0) Gecko/20100101 Firefox/119.0');
+        authWindow.webContents.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:150.0) Gecko/20100101 Firefox/150.0');
 
         this.authPopups.set(provider, authWindow);
 
