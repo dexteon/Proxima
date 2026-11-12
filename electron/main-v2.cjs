@@ -42,6 +42,48 @@ app.on('ready', () => {
     clearProviderCachesOnStartup().catch((e) =>
         console.warn('[CacheClean] failed:', e && e.message)
     );
+    startCookiePersistence();
+});
+
+// Electron writes cookies to disk lazily. Google rotates its sign-in cookie
+// (__Secure-1PSIDTS) every few minutes; if the app closes before the newest
+// value is written, the next launch sends a rotated-out cookie, Google treats
+// it as a stolen session and signs the account out. Flush on every sign-in
+// cookie change, every minute, and before quitting.
+let _cookieFlushTimer = null;
+function flushProviderCookies() {
+    return Promise.all(PROVIDER_PARTITIONS.map((p) => {
+        try {
+            return session.fromPartition(p).cookies.flushStore().catch(() => { });
+        } catch { return Promise.resolve(); }
+    }));
+}
+function startCookiePersistence() {
+    for (const p of PROVIDER_PARTITIONS) {
+        try {
+            session.fromPartition(p).cookies.on('changed', () => {
+                if (_cookieFlushTimer) return;
+                _cookieFlushTimer = setTimeout(() => {
+                    _cookieFlushTimer = null;
+                    flushProviderCookies();
+                }, 2000);
+            });
+        } catch (e) {
+            console.warn(`[Cookies] watch failed for ${p}: ${e && e.message}`);
+        }
+    }
+    setInterval(flushProviderCookies, 60 * 1000).unref?.();
+}
+let _cookiesFlushedForQuit = false;
+app.on('before-quit', (event) => {
+    if (_cookiesFlushedForQuit) return;
+    event.preventDefault();
+    _cookiesFlushedForQuit = true;
+    const done = () => app.quit();
+    Promise.race([
+        flushProviderCookies(),
+        new Promise((r) => setTimeout(r, 3000)),
+    ]).then(done, done);
 });
 
 const PROVIDER_PARTITIONS = [
