@@ -920,8 +920,8 @@
         var resetIdle = function (customMs) {
             if (idleTimeout) clearTimeout(idleTimeout);
             // Streaming idle timeout: 3.5s after reply starts, or engine initial limit
-            var initialMs = _isRetry ? 25000 : (isReasoningEngine ? 30000 : 20000);
-            var ms = customMs || (sawAnswer ? 3500 : initialMs);
+            var initialMs = _isRetry ? 60000 : (isReasoningEngine ? 180000 : 45000);
+            var ms = customMs || (sawAnswer ? 30000 : initialMs);
             idleTimeout = setTimeout(function () {
                 stalled = true;
                 try { reader.cancel(); } catch (e) { }
@@ -1070,6 +1070,14 @@
                     if (rawSub === 'latest' && (m.name.toLowerCase().includes('lite') || m.tag === 'Fast')) return true;
                     return false;
                 });
+            }
+
+            // Local fix 2026-11-12: the live menu scan can miss the "Code & analysis"
+            // (4 Argon) item, though the account has it. Fall back to its known
+            // workspace id; Google refuses the request if the account really lacks it.
+            if (!targetModel && /argon/.test(String(rawSub || ''))) {
+                targetModel = { slug: '4-argon', id: 'gemini:4-argon', name: '4 Argon', displayName: '4 Argon',
+                                tag: 'Pro', tags: ['Pro'], workspaceId: '95a4c0abcba24364' };
             }
 
             if (!targetModel) {
@@ -1236,7 +1244,7 @@
 
             var controller = new AbortController();
             _activeController = controller;
-            var fetchTimeoutMs = _isRetry ? 30000 : (isReasoningEngine ? 35000 : 25000);
+            var fetchTimeoutMs = _isRetry ? 60000 : (isReasoningEngine ? 190000 : 50000);
             var timeoutId = setTimeout(function () { controller.abort(); }, fetchTimeoutMs);
 
             var res;
