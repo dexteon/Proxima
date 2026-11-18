@@ -606,6 +606,24 @@ class BrowserManager {
             return view;
         }
 
+        // Gemini: optional login seed from a cookie-export JSON (PROXIMA_GEMINI_COOKIES = file path).
+        // Used when the app is started by an agent and the stored login cannot be decrypted.
+        if (provider === 'gemini' && process.env.PROXIMA_GEMINI_COOKIES) {
+            let seed = null;
+            try {
+                const fs = require('fs');
+                const cookies = JSON.parse(fs.readFileSync(process.env.PROXIMA_GEMINI_COOKIES, 'utf8'));
+                if (Array.isArray(cookies)) seed = { cookies };
+            } catch (e) {
+                console.warn('[gemini] Could not read cookie seed:', e && e.message);
+            }
+            this.seedZaiCookies(view.webContents.session, seed)
+                .then(() => view.webContents.session.cookies.flushStore())
+                .catch(e => console.warn('[gemini] Cookie seeding failed:', e && e.message))
+                .then(() => { if (!view.webContents.isDestroyed()) view.webContents.loadURL(config.url); });
+            return view;
+        }
+
         view.webContents.loadURL(config.url);
 
         return view;
